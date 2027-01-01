@@ -43,7 +43,7 @@ namespace ms_identity_dotnet_blazor_azure_sql.Data
 
             //Lets acquire a access token from Azure Ad for your database connection string
             var accessToken = await _userAAD.GetAccessTokenForSqlDatabase(authState);
-            if (accessToken.IsNullOrEmpty())
+            if (string.IsNullOrEmpty(accessToken))
             {
                 return summaryList;
             }
