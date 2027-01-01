@@ -1,0 +1,220 @@
+name: Identity dependency maintenance
+
+# Runs weekly or on demand. Dispatching a branch other than main rehearses everything except publication.
+on:
+  schedule:
+    - cron: '23 9 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: identity-maintenance-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  PYTHONDONTWRITEBYTECODE: '1'
+  PYTHONUTF8: '1'
+
+jobs:
+  plan:
+    name: AI dependency planner
+    if: github.repository == 'Azure-Samples/ms-identity-blazor-server' || github.repository == 'hossnrabbit/ms-identity-blazor-server'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    permissions:
+      contents: read
+      pull-requests: read
+      copilot-requests: write
+    outputs:
+      status: ${{ steps.plan.outputs.status }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4
+        with:
+          dotnet-version: 7.0.410
+      - id: plan
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          python3 tools/maintenance/agents.py plan --repo "$GITHUB_REPOSITORY" --base "$GITHUB_REF_NAME" --out "$RUNNER_TEMP/plan.json"
+          echo "status=$(jq -er .status "$RUNNER_TEMP/plan.json")" >> "$GITHUB_OUTPUT"
+          jq -r '"**\(.status)** at `\(.base_sha)`: \(.reason)\n", (.changes[] | "- `\(.project)`: \(.package) \(.old) -> \(.new)")' \
+            "$RUNNER_TEMP/plan.json" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: plan
+          path: ${{ runner.temp }}/plan.json
+          if-no-files-found: error
+
+  infer:
+    name: Infer
+    needs: plan
+    if: needs.plan.outputs.status == 'ready'
+    permissions:
+      contents: read
+      copilot-requests: write
+    uses: ./.github/workflows/maintenance-repair.yml
+    with:
+      attempt: 1
+
+  repair:
+    name: Repair once
+    needs: infer
+    if: needs.infer.outputs.edited == 'true'
+    permissions:
+      contents: read
+      copilot-requests: write
+    uses: ./.github/workflows/maintenance-repair.yml
+    with:
+      attempt: 2
+
+  samples:
+    name: Validate ${{ matrix.scenario }}
+    needs: [infer, repair]
+    if: ${{ !cancelled() && needs.infer.result == 'success' && contains(fromJSON('["success", "skipped"]'), needs.repair.result) }}
+    runs-on: windows-2022
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        scenario: [MyOrg, Graph, Todo, B2C, B2CTodo, Sql]
+    env:
+      SCENARIO: ${{ matrix.scenario }}
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4
+        with:
+          dotnet-version: |
+            6.0.428
+            7.0.410
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: plan
+          path: ${{ runner.temp }}/input
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: ${{ needs.repair.result == 'success' && 'edits-2' || 'edits-1' }}
+          path: ${{ runner.temp }}/input
+      - name: Build and test the final candidate
+        shell: pwsh
+        run: |
+          $candidate = '--plan', "$env:RUNNER_TEMP/input/plan.json", '--edits', "$env:RUNNER_TEMP/input/edits.json"
+          $report = "$env:RUNNER_TEMP/$env:SCENARIO.json"
+          python tools/maintenance/harness.py apply @candidate
+          if ($LASTEXITCODE) { exit 1 }
+          ./tests/Samples/run.ps1 -Scenario $env:SCENARIO -Out $report
+          if ($LASTEXITCODE) { exit 1 }
+          python tools/maintenance/harness.py stamp @candidate --report $report
+          exit $LASTEXITCODE
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: result-${{ matrix.scenario }}
+          path: ${{ runner.temp }}/${{ matrix.scenario }}.json
+          if-no-files-found: error
+
+  repository:
+    name: Validate solutions and advisories
+    needs: [infer, repair]
+    if: ${{ !cancelled() && needs.infer.result == 'success' && contains(fromJSON('["success", "skipped"]'), needs.repair.result) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4
+        with:
+          dotnet-version: 7.0.410
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: plan
+          path: ${{ runner.temp }}/input
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: ${{ needs.repair.result == 'success' && 'edits-2' || 'edits-1' }}
+          path: ${{ runner.temp }}/input
+      - name: Compare production advisories with the exact base and build every solution
+        run: |
+          candidate=(--plan "$RUNNER_TEMP/input/plan.json" --edits "$RUNNER_TEMP/input/edits.json")
+          report="$RUNNER_TEMP/Repository.json"
+          python3 tools/maintenance/harness.py apply "${candidate[@]}"
+          python3 tools/maintenance/harness.py audit "${candidate[@]}" --report "$report"
+          dotnet build buildAllSlns.proj
+          python3 tools/maintenance/harness.py stamp "${candidate[@]}" --report "$report"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: result-Repository
+          path: ${{ runner.temp }}/Repository.json
+          if-no-files-found: error
+
+  publish:
+    name: Publish upgrade PR
+    needs: [repair, samples, repository]
+    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && needs.samples.result == 'success' && needs.repository.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: maintenance-publisher
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: plan
+          path: ${{ runner.temp }}/input
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: ${{ needs.repair.result == 'success' && 'edits-2' || 'edits-1' }}
+          path: ${{ runner.temp }}/input
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: result-*
+          path: ${{ runner.temp }}/results
+      - name: Rebuild the validated tree and recheck evidence, base and open PRs
+        id: check
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          decision=$(python3 tools/maintenance/harness.py publishable --plan "$RUNNER_TEMP/input/plan.json" \
+            --edits "$RUNNER_TEMP/input/edits.json" --results "$RUNNER_TEMP/results" --body "$RUNNER_TEMP/body.md")
+          echo "$decision" | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "decision=$decision" >> "$GITHUB_OUTPUT"
+      - id: app
+        if: steps.check.outputs.decision == 'publish'
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.MAINTENANCE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.MAINTENANCE_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ github.event.repository.name || 'ms-identity-blazor-server' }}
+          permission-contents: write
+          permission-pull-requests: write
+      - name: Push the exact tree and open one PR
+        if: steps.check.outputs.decision == 'publish'
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          SLUG: ${{ steps.app.outputs.app-slug }}
+          EXPECTED_SLUG: ${{ github.repository_owner == 'Azure-Samples' && 'id4s-sample-maintenance-automation' || vars.FORK_MAINTENANCE_APP_SLUG }}
+        run: |
+          test -n "$EXPECTED_SLUG" && test "$SLUG" = "$EXPECTED_SLUG"
+          title='Update MSAL and Microsoft.Identity.Web sample dependencies'
+          branch="maintenance/identity-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          git config user.name "$SLUG[bot]"
+          git config user.email "$SLUG[bot]@users.noreply.github.com"
+          head=$(git commit-tree "$(git write-tree)" -p "$GITHUB_SHA" -m "$title" \
+            -m 'Co-authored-by: Copilot <223556219+Copilot@users.noreply.github.com>')
+          test "$(gh api "repos/$GITHUB_REPOSITORY/branches/main" --jq .commit.sha)" = "$GITHUB_SHA"
+          git -c credential.helper= -c 'credential.helper=!gh auth git-credential' -c core.hooksPath=/dev/null \
+            push "https://github.com/$GITHUB_REPOSITORY.git" "$head:refs/heads/$branch"
+          url=$(gh pr create --repo "$GITHUB_REPOSITORY" --head "$branch" --base main --title "$title" --body-file "$RUNNER_TEMP/body.md")
+          echo "Opened $url at \`$head\`" | tee -a "$GITHUB_STEP_SUMMARY"

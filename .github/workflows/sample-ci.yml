@@ -1,0 +1,54 @@
+name: Sample CI
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  harness:
+    name: Maintenance unit tests (offline)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Require discovered tests and run them
+        run: |
+          python3 -c "import unittest; n = unittest.defaultTestLoader.discover('tools/maintenance').countTestCases(); print(f'Discovered {n} tests'); raise SystemExit(n == 0)"
+          python3 -m unittest discover -s tools/maintenance
+
+  sample:
+    name: ${{ matrix.scenario }} (offline)
+    runs-on: windows-2022
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        scenario: [MyOrg, Graph, Todo, B2C, B2CTodo, Sql]
+    env:
+      SCENARIO: ${{ matrix.scenario }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4
+        with:
+          dotnet-version: |
+            6.0.428
+            7.0.410
+      - name: Build and exercise the sample without credentials
+        shell: pwsh
+        run: ./tests/Samples/run.ps1 -Scenario $env:SCENARIO -Out "$env:RUNNER_TEMP/$env:SCENARIO.json"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: offline-${{ matrix.scenario }}
+          path: ${{ runner.temp }}/${{ matrix.scenario }}.json
+          if-no-files-found: error
+          retention-days: 7

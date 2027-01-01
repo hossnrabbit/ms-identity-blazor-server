@@ -1,0 +1,7 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <ProjectReference Include="../../../WebApp-graph-user/Call-MSGraph/blazorserver-calls-MS-graph/blazorserver-calls-MS-graph.csproj" />
+    <Compile Include="../Shared/Host.cs" />
+    <Compile Include="../Shared/DelegatedHeader.cs" />
+  </ItemGroup>
+</Project>

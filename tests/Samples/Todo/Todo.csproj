@@ -1,0 +1,8 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <ProjectReference Include="../../../WebApp-your-API/MyOrg/Client/blazorserver-client.csproj" />
+    <ProjectReference Include="../../../WebApp-your-API/MyOrg/Service/ToDoListService.csproj" />
+    <Compile Include="../Shared/Host.cs" />
+    <Compile Include="../Shared/DelegatedHeader.cs" />
+  </ItemGroup>
+</Project>
