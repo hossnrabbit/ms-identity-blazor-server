@@ -118,8 +118,8 @@ To provide feedback on or suggest features for Azure Active Directory, visit [Us
 
 ## Contributing
 
-For sample CI, dependency updates and the protected test lab, see the
-[maintenance harness runbook](docs/maintenance-harness.md).
+For sample tests and automated MSAL and Microsoft.Identity.Web updates, see the
+[maintenance guide](docs/maintenance-harness.md).
 
 If you'd like to contribute to this sample, see [CONTRIBUTING.MD](../../CONTRIBUTING.md).
 

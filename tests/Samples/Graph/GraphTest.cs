@@ -26,12 +26,12 @@ public class GraphTest
         var auth = DelegatedHeader.For("user.read");
         using var sample = await SampleHost.Start<blazorserver_calls_MS_graph.Startup>(
             "WebApp-graph-user/Call-MSGraph/blazorserver-calls-MS-graph",
-            services => services.AddSingleton(auth.Object), new() { ["DownstreamApi:BaseUrl"] = baseUrl + "/v1.0" });
+            services => services.AddSingleton(auth), new() { ["DownstreamApi:BaseUrl"] = baseUrl + "/v1.0" });
         using var browser = new HttpClient { BaseAddress = sample.Address };
         browser.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", "browser-fixture");
         var profile = await browser.GetStringAsync("profile");
         Assert.Contains("Graph Fixture Person", profile);
         Assert.Contains("reader@offline.invalid", profile);
-        auth.Verify();
+        DelegatedHeader.Verify(auth);
     }
 }

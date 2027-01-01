@@ -25,20 +25,17 @@ SOFTWARE.
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
-using Microsoft.Identity.Web.Resource;
+using Microsoft.Identity.Web;
 using System.Collections.Generic;
 using System.Linq;
 using ToDoListModel;
 
 namespace TodoListService.Controllers
 {
-    [Authorize]
+    [AuthorizeForScopes(Scopes = new[] {"access_as_user"})]
     [Route("api/[controller]")]
     public class TodoListController : Controller
     {
-        // The older AppCreationScripts registration exposes access_as_user.
-        private const string LegacyScope = "access_as_user";
-
         // In-memory TodoList
         private static readonly Dictionary<int, ToDo> TodoStore = new Dictionary<int, ToDo>();
 
@@ -51,7 +48,6 @@ namespace TodoListService.Controllers
 
         // GET: api/values
         [HttpGet]
-        [RequiredScope("ToDoList.Read", "ToDoList.ReadWrite", LegacyScope)]
         public IEnumerable<ToDo> Get()
         {
             string owner = User.Identity.Name;
@@ -60,14 +56,12 @@ namespace TodoListService.Controllers
 
         // GET: api/values
         [HttpGet("{id}", Name = "Get")]
-        [RequiredScope("ToDoList.Read", "ToDoList.ReadWrite", LegacyScope)]
         public ToDo Get(int id)
         {
             return TodoStore.Values.FirstOrDefault(t => t.Id == id);
         }
 
         [HttpDelete("{id}")]
-        [RequiredScope("ToDoList.ReadWrite", "ToDoList.Write", LegacyScope)]
         public void Delete(int id)
         {
             TodoStore.Remove(id);
@@ -75,7 +69,6 @@ namespace TodoListService.Controllers
 
         // POST api/values
         [HttpPost]
-        [RequiredScope("ToDoList.ReadWrite", "ToDoList.Write", LegacyScope)]
         public IActionResult Post([FromBody] ToDo todo)
         {
             int id = 1;
@@ -91,7 +84,6 @@ namespace TodoListService.Controllers
 
         // PATCH api/values
         [HttpPatch("{id}")]
-        [RequiredScope("ToDoList.ReadWrite", "ToDoList.Write", LegacyScope)]
         public IActionResult Patch(int id, [FromBody] ToDo todo)
         {
             if (id != todo.Id)

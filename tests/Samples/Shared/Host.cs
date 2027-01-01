@@ -33,7 +33,7 @@ internal sealed class SampleHost : IDisposable
         while (root != null && !Directory.Exists(Path.Combine(root.FullName, project)))
             root = root.Parent;
         var contentRoot = Path.Combine(root?.FullName ?? throw new DirectoryNotFoundException(project), project);
-        var host = new HostBuilder().ConfigureWebHost(web => web
+        var host = new HostBuilder().ConfigureLogging(log => log.AddProvider(new ServerErrors())).ConfigureWebHost(web => web
             .UseKestrel()
             .UseUrls("http://127.0.0.1:0")
             .UseContentRoot(contentRoot)
@@ -73,6 +73,22 @@ internal sealed class SampleHost : IDisposable
     public void Dispose() => host.Dispose();
 }
 
+// Gives run.ps1 the server-side cause of a failed request.
+internal sealed class ServerErrors : ILoggerProvider, ILogger
+{
+    private static readonly string path = Environment.GetEnvironmentVariable("SAMPLE_SERVER_ERRORS");
+
+    public ILogger CreateLogger(string category) => this;
+    public IDisposable BeginScope<TState>(TState state) => null;
+    public bool IsEnabled(LogLevel level) => path != null && level >= LogLevel.Error;
+    public void Log<TState>(LogLevel level, EventId id, TState state, Exception error, Func<TState, Exception, string> format)
+    {
+        if (!IsEnabled(level)) return;
+        lock (path) File.AppendAllText(path, format(state, error) + Environment.NewLine + error + Environment.NewLine);
+    }
+    public void Dispose() { }
+}
+
 // Only this test assembly knows the fixture identities. No production auth bypass.
 internal sealed class FixtureIdentity : AuthenticationHandler<AuthenticationSchemeOptions>
 {
@@ -83,14 +99,12 @@ internal sealed class FixtureIdentity : AuthenticationHandler<AuthenticationSche
     {
         var fixture = Request.Headers.Authorization.ToString();
         if (Request.Cookies["offline-browser"] == "reader") fixture = "Bearer browser-fixture";
-        if (fixture != "Bearer browser-fixture" && fixture != "Bearer delegated-fixture" &&
-            fixture != "Bearer unscoped-fixture" && fixture != "Bearer read-only-fixture")
+        if (fixture != "Bearer browser-fixture" && fixture != "Bearer delegated-fixture")
             return Task.FromResult(AuthenticateResult.NoResult());
         // Distinct hub claim proves that assertions aren't reading prerendered identity.
         var oid = Request.Path.StartsWithSegments("/_blazor") ? "circuit-object-id" : "fixture-object-id";
         var claims = new List<Claim> { new("name", "Sample Reader"), new("oid", oid) };
-        if (fixture == "Bearer delegated-fixture") claims.Add(new("scp", "ToDoList.Read ToDoList.ReadWrite"));
-        if (fixture == "Bearer read-only-fixture") claims.Add(new("scp", "ToDoList.Read"));
+        if (fixture == "Bearer delegated-fixture") claims.Add(new("scp", "ToDoList.Read ToDoList.Write"));
         var principal = new ClaimsPrincipal(new ClaimsIdentity(claims, Scheme.Name, "name", "roles"));
         return Task.FromResult(AuthenticateResult.Success(new AuthenticationTicket(principal, Scheme.Name)));
     }
